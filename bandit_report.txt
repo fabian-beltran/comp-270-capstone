@@ -1,0 +1,44 @@
+Run started:2026-12-06 22:08:39.867827+00:00
+
+Test results:
+>> Issue: [B105:hardcoded_password_string] Possible hardcoded password: 'v1:'
+   Severity: Low   Confidence: Medium
+   CWE: CWE-259 (https://cwe.mitre.org/data/definitions/259.html)
+   More Info: https://bandit.readthedocs.io/en/1.9.4/plugins/b105_hardcoded_password_string.html
+   Location: ./crypto_utils.py:26:15
+25	
+26	TOKEN_PREFIX = "v1:"
+27	
+
+--------------------------------------------------
+>> Issue: [B608:hardcoded_sql_expressions] Possible SQL injection vector through string-based query construction.
+   Severity: Medium   Confidence: Low
+   CWE: CWE-89 (https://cwe.mitre.org/data/definitions/89.html)
+   More Info: https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html
+   Location: ./db_server.py:113:18
+112	            parts.append(
+113	                f"CREATE TRIGGER IF NOT EXISTS trg_{table}_{action.lower()} "
+114	                f"AFTER {action} ON {table} BEGIN "
+115	                f"INSERT INTO audit_log (table_name, action, record_id) "
+116	                f"VALUES ('{table}', '{action}', {row}.{id_col}); END;")
+117	    return "\n".join(parts)
+
+--------------------------------------------------
+
+Code scanned:
+	Total lines of code: 1864
+	Total lines skipped (#nosec): 0
+	Total potential issues skipped due to specifically being disabled (e.g., #nosec BXXX): 0
+
+Run metrics:
+	Total issues (by severity):
+		Undefined: 0
+		Low: 1
+		Medium: 1
+		High: 0
+	Total issues (by confidence):
+		Undefined: 0
+		Low: 1
+		Medium: 1
+		High: 0
+Files skipped (0):

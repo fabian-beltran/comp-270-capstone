@@ -95,12 +95,13 @@ Open that file in **DB Browser for SQLite**:
 - **Browse Data** tab: `person` shows `v1:...` ciphertext. `account_info` shows the plain username and the `scrypt$...` hash. `audit_log` shows the INSERT rows written by the triggers.
 - **Execute SQL** tab: `DELETE FROM audit_log;` fails with "audit_log is append-only".
 
-## Run it
+## Run it (first time setup)
 
 ```bash
 python -m venv venv
 # Windows: venv\Scripts\activate      macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
+python create_sample_db.py
 python main.py
 ```
 
