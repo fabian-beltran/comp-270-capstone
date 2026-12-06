@@ -1,0 +1,13 @@
+# Runtime data: database, wrapped encryption key, TLS keys, logs
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+keystore.json
+*.key
+*.log
+
+# Python
+__pycache__/
+*.pyc

@@ -19,7 +19,6 @@ IDS06-J  Exclude user input from format strings: logging uses %s
 IDS14-J  Do not trust client-side values: table names, actions, record IDs
          and value formats are re-validated on the server.
 """
-import datetime
 import hashlib
 import json
 import logging
@@ -37,9 +36,9 @@ import tls_setup
 
 log = logging.getLogger("pii.server")
 
-SCHEMA = """
+TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS person (
-    person_id INTEGER PRIMARY KEY,
+    person_id INTEGER PRIMARY KEY AUTOINCREMENT,
     full_name TEXT NOT NULL,
     date_of_birth TEXT NOT NULL,
     birthplace TEXT,
@@ -48,14 +47,14 @@ CREATE TABLE IF NOT EXISTS person (
     passport_number TEXT
 );
 CREATE TABLE IF NOT EXISTS contact_info (
-    contact_id INTEGER PRIMARY KEY,
+    contact_id INTEGER PRIMARY KEY AUTOINCREMENT,
     person_id INTEGER NOT NULL REFERENCES person(person_id) ON DELETE CASCADE,
     home_address TEXT,
     phone TEXT,
     email TEXT
 );
 CREATE TABLE IF NOT EXISTS financial_info (
-    financial_id INTEGER PRIMARY KEY,
+    financial_id INTEGER PRIMARY KEY AUTOINCREMENT,
     person_id INTEGER NOT NULL REFERENCES person(person_id) ON DELETE CASCADE,
     bank_account_number TEXT,
     card_number TEXT,
@@ -63,7 +62,7 @@ CREATE TABLE IF NOT EXISTS financial_info (
     credit_history TEXT
 );
 CREATE TABLE IF NOT EXISTS health_info (
-    health_id INTEGER PRIMARY KEY,
+    health_id INTEGER PRIMARY KEY AUTOINCREMENT,
     person_id INTEGER NOT NULL REFERENCES person(person_id) ON DELETE CASCADE,
     medical_record_number TEXT,
     health_plan_number TEXT,
@@ -71,14 +70,14 @@ CREATE TABLE IF NOT EXISTS health_info (
     genetic_info TEXT
 );
 CREATE TABLE IF NOT EXISTS biometric_info (
-    biometric_id INTEGER PRIMARY KEY,
+    biometric_id INTEGER PRIMARY KEY AUTOINCREMENT,
     person_id INTEGER NOT NULL REFERENCES person(person_id) ON DELETE CASCADE,
     fingerprint BLOB,
     face_image BLOB,
     signature BLOB
 );
 CREATE TABLE IF NOT EXISTS account_info (
-    account_id INTEGER PRIMARY KEY,
+    account_id INTEGER PRIMARY KEY AUTOINCREMENT,
     person_id INTEGER NOT NULL REFERENCES person(person_id) ON DELETE CASCADE,
     username TEXT,
     password TEXT,
@@ -86,13 +85,67 @@ CREATE TABLE IF NOT EXISTS account_info (
     license_plate TEXT
 );
 CREATE TABLE IF NOT EXISTS audit_log (
-    log_id INTEGER PRIMARY KEY,
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
     table_name TEXT NOT NULL,
     action TEXT NOT NULL,
     record_id INTEGER,
-    changed_at TEXT NOT NULL
+    changed_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
+
+# Primary-key column of each data table (fixed list, never from user input).
+DATA_TABLE_IDS = {
+    "person": "person_id",
+    "contact_info": "contact_id",
+    "financial_info": "financial_id",
+    "health_info": "health_id",
+    "biometric_info": "biometric_id",
+    "account_info": "account_id",
+}
+
+
+def _audit_triggers() -> str:
+    """AFTER INSERT/UPDATE/DELETE triggers that write every change to audit_log."""
+    parts = []
+    for table, id_col in DATA_TABLE_IDS.items():
+        for action, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+            parts.append(
+                f"CREATE TRIGGER IF NOT EXISTS trg_{table}_{action.lower()} "
+                f"AFTER {action} ON {table} BEGIN "
+                f"INSERT INTO audit_log (table_name, action, record_id) "
+                f"VALUES ('{table}', '{action}', {row}.{id_col}); END;")
+    return "\n".join(parts)
+
+
+# Tamper control: the audit log is append-only.
+AUDIT_LOCK_SQL = """
+CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
+BEFORE UPDATE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only: UPDATE is not allowed');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+BEFORE DELETE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only: DELETE is not allowed');
+END;
+"""
+
+INDEXES_SQL = "\n".join(
+    f"CREATE INDEX IF NOT EXISTS idx_{table}_person_id ON {table}(person_id);"
+    for table in DATA_TABLE_IDS if table != "person")
+
+SCHEMA = TABLES_SQL + _audit_triggers() + AUDIT_LOCK_SQL + INDEXES_SQL
+
+
+def connect(path=config.DB_PATH) -> sqlite3.Connection:
+    """Opens the database with foreign keys enforced and creates the schema."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA secure_delete = ON")   # overwrite deleted data
+    conn.executescript(SCHEMA)
+    return conn
 
 # Allow-list of tables/columns. SQL text is constant (IDS00-J).
 TABLES = {
@@ -143,10 +196,12 @@ TABLES = {
 CHILD_TABLES = [t for t in TABLES if t != "person"]
 BLOB_COLUMNS = {"fingerprint", "face_image", "signature"}
 HASHED_COLUMNS = {"password"}
+PLAIN_COLUMNS = {"username"}          # stored as plain text by design
 CLIENT_AUDIT_ACTIONS = {"REVEAL", "VIEW_BIOMETRIC"}
 
 CIPHERTEXT_RE = re.compile(r"v1:[A-Za-z0-9+/]+={0,2}")
 HASH_RE = re.compile(r"scrypt\$\d+\$[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}")
+USERNAME_RE = re.compile(r"[A-Za-z0-9_.-]{3,32}")
 
 
 class RequestError(Exception):
@@ -164,10 +219,6 @@ def sanitize_for_log(value) -> str:
     return text[:80]
 
 
-def _now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-
-
 def _to_blob(token: str) -> bytes:
     # "v1:<base64>" is kept as ASCII bytes inside the BLOB column.
     return token.encode("ascii")
@@ -179,11 +230,7 @@ def _from_blob(blob) -> str:
 
 class Database:
     def __init__(self, path=config.DB_PATH):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA secure_delete = ON")   # overwrite deleted data
-        self._conn.executescript(SCHEMA)
+        self._conn = connect(path)
         self._lock = threading.Lock()
 
     def close(self):
@@ -191,8 +238,9 @@ class Database:
             self._conn.close()
 
     def _audit(self, cur, table_name, action, record_id):
-        cur.execute("INSERT INTO audit_log (table_name, action, record_id, changed_at) "
-                    "VALUES (?, ?, ?, ?)", (table_name, action, record_id, _now()))
+        # Only for app events (VIEW, REVEAL). INSERT/UPDATE/DELETE are logged by triggers.
+        cur.execute("INSERT INTO audit_log (table_name, action, record_id) "
+                    "VALUES (?, ?, ?)", (table_name, action, record_id))
 
     @staticmethod
     def _check_value(column, value):
@@ -200,9 +248,13 @@ class Database:
             return None
         if not isinstance(value, str):
             raise RequestError("Field values must be strings")
-        pattern = HASH_RE if column in HASHED_COLUMNS else CIPHERTEXT_RE
+        if column in PLAIN_COLUMNS:
+            pattern = USERNAME_RE
+        else:
+            pattern = HASH_RE if column in HASHED_COLUMNS else CIPHERTEXT_RE
         if not pattern.fullmatch(value):
-            raise RequestError("Plaintext values are not accepted")
+            raise RequestError("Plaintext values are not accepted"
+                               if column not in PLAIN_COLUMNS else "Invalid username")
         return _to_blob(value) if column in BLOB_COLUMNS else value
 
     def create_person(self, record: dict) -> int:
@@ -221,12 +273,10 @@ class Database:
             cur = self._conn.cursor()
             cur.execute(TABLES["person"]["insert"], rows["person"])
             person_id = cur.lastrowid
-            self._audit(cur, "person", "INSERT", person_id)
             for table in CHILD_TABLES:
                 values = rows.get(table)
                 if values and any(v is not None for v in values):
                     cur.execute(TABLES[table]["insert"], [person_id, *values])
-                    self._audit(cur, table, "INSERT", cur.lastrowid)
         return person_id
 
     def list_people(self):
@@ -259,7 +309,6 @@ class Database:
             cur.execute("DELETE FROM person WHERE person_id = ?", (person_id,))
             if cur.rowcount == 0:
                 raise RequestError("Record not found", code="NOT_FOUND")
-            self._audit(cur, "person", "DELETE", person_id)
 
     def log_event(self, table_name, action, record_id) -> None:
         if table_name not in TABLES or action not in CLIENT_AUDIT_ACTIONS:

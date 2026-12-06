@@ -1,6 +1,6 @@
 """Turns validated form values into encrypted records and back."""
 from crypto_utils import FieldCipher, hash_account_password
-from db_server import BLOB_COLUMNS, HASHED_COLUMNS, TABLES
+from db_server import BLOB_COLUMNS, HASHED_COLUMNS, PLAIN_COLUMNS, TABLES
 
 
 def encrypt_record(cipher: FieldCipher, values: dict) -> dict:
@@ -10,7 +10,9 @@ def encrypt_record(cipher: FieldCipher, values: dict) -> dict:
         if value is None:
             continue
         table, column = key.split(".", 1)
-        if column in HASHED_COLUMNS:
+        if column in PLAIN_COLUMNS:
+            record[table][column] = value
+        elif column in HASHED_COLUMNS:
             record[table][column] = hash_account_password(value)
         elif column in BLOB_COLUMNS:
             record[table][column] = cipher.encrypt_bytes(value, key)
@@ -31,7 +33,7 @@ def decrypt_record(cipher: FieldCipher, record: dict) -> dict:
             if column == "person_id" or token is None:
                 continue
             key = f"{table}.{column}"
-            if column in HASHED_COLUMNS:
+            if column in HASHED_COLUMNS or column in PLAIN_COLUMNS:
                 out[key] = token
             elif column in BLOB_COLUMNS:
                 out[key] = cipher.decrypt_bytes(token, key)
